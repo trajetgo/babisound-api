@@ -1,0 +1,284 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ==========================================
+// ENUMS
+// ==========================================
+
+enum Role {
+  USER
+  OWNER
+  ADMIN
+}
+
+enum BookingStatus {
+  PENDING_VALIDATION
+  CONFIRMED
+  CANCELLED
+}
+
+enum DayOfWeek {
+  MON
+  TUE
+  WED
+  THU
+  FRI
+  SAT
+  SUN
+}
+
+// ==========================================
+// MODELS
+// ==========================================
+
+model User {
+  id         String   @id @default(cuid())
+  fullName   String
+  artistName String?
+  phone      String   @unique
+  email      String?  @unique
+  password   String?
+  role       Role     @default(USER)
+  district   String?
+  avatar     String?
+  isVerified Boolean  @default(false)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  // Relations
+  studios  Studio[]  @relation("OwnerStudios")
+  bookings Booking[] @relation("UserBookings")
+  sessions Session[]
+  reviews  Review[]  @relation("UserReviews")
+  magicTokens MagicActionToken[]
+
+  @@index([phone])
+  @@index([role])
+
+  @@map("users")
+}
+
+enum SessionSource {
+  MOBILE_APP
+  WEB_APP
+  WHATSAPP_MAGIC_LINK
+}
+
+model Session {
+  id           String        @id @default(cuid())
+  tokenHash    String        @unique
+  userId       String
+
+  // Métadonnées d'audit & traçabilité
+  source       SessionSource @default(MOBILE_APP)
+  ipAddress    String?
+  userAgent    String?       @db.Text
+  deviceName   String?       // Ex: "Android · Expo Go", "Chrome · Windows"
+  lastActiveAt DateTime      @default(now())
+  revokedAt    DateTime?     // Permet à l'admin ou à l'utilisateur de révoquer sans supprimer l'historique d'audit
+
+  expiresAt    DateTime
+  createdAt    DateTime      @default(now())
+
+  // Relations
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([revokedAt])
+  @@map("sessions")
+}
+
+enum SlotStatus {
+  AVAILABLE   // Créneau ouvert à la réservation
+  BLOCKED     // Bloqué manuellement par le gérant (maintenance, réservation téléphone)
+}
+
+model Studio {
+  id             String   @id @default(cuid())
+  ownerId        String
+  name           String
+  district       String
+  neighborhood   String
+  address        String
+  description    String   @db.Text
+  
+  // Horaires de service
+  openTime          String   @default("09:00") // Ex: "09:00"
+  closeTime         String   @default("00:00") // Ex: "00:00" (minuit) ou "02:00"
+  is24Hours         Boolean  @default(false)   // true = ouvert 24h/24 (00:00 -> 24:00)
+
+  // Règles tarifaires & durée libre du créneau
+  slotDurationHours Int      @default(4)       // Libre au gérant : 2, 3, 4, 5... heures
+  slotPrice         Int                        // Prix pour 1 créneau de `slotDurationHours` (en FCFA)
+  depositPercent    Int      @default(50)      // Pourcentage d'avance fixé par le gérant (ex: 30, 40, 50)
+  
+  capacity       Int
+  areaSqm        Int
+  equipment      String[]
+  rating         Float    @default(0)
+  reviewCount    Int      @default(0)
+  phone          String
+  whatsapp       String?
+  image          String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  // Relations
+  owner     User             @relation("OwnerStudios", fields: [ownerId], references: [id], onDelete: Cascade)
+  bookings  Booking[]        @relation("StudioBookings")
+  schedules StudioSchedule[]
+  reviews   Review[]         @relation("StudioReviews")
+
+  @@index([ownerId])
+  @@index([district])
+
+  @@map("studios")
+}
+
+model StudioSchedule {
+  id        String     @id @default(cuid())
+  studioId  String
+  date      DateTime   @db.Date // Date exacte (ex: 2026-12-21)
+  day       DayOfWeek             // Jour de la semaine (MON, TUE...) calculé depuis la date
+  timeSlot  String                // Bloc de 4h (ex: "08:00 - 12:00", "13:00 - 17:00", "18:00 - 22:00")
+  status    SlotStatus @default(AVAILABLE)
+  note      String?               // Ex: "Réservation téléphonique M. Koné" ou "Maintenance clim"
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+
+  // Relations
+  studio Studio @relation(fields: [studioId], references: [id], onDelete: Cascade)
+
+  // Empêche les doublons pour un même studio, une même date et un même créneau
+  @@unique([studioId, date, timeSlot])
+  @@index([studioId, date])
+
+  @@map("studio_schedules")
+}
+
+model Booking {
+  id              String        @id @default(cuid())
+  userId          String
+  studioId        String
+
+  // Snapshot of studio details at booking time
+  studioName      String
+  district        String
+  neighborhood    String
+
+  // Summary & duration
+  day             DayOfWeek
+  slotSummary     String
+  durationHours   Int           @default(4)
+
+  // Amounts (FCFA)
+  totalAmount     Int
+  depositAmount   Int
+  remainingAmount Int
+  depositPercent  Int
+
+  // Manual Mobile Money payment
+  paymentMethod   String
+  transactionRef  String        @unique
+  status          BookingStatus @default(PENDING_VALIDATION)
+  rejectionReason String?
+
+  // Customer contact details
+  customerName    String
+  customerPhone   String
+  paidDate        String?
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relations
+  user     User          @relation("UserBookings", fields: [userId], references: [id], onDelete: Cascade)
+  studio   Studio        @relation("StudioBookings", fields: [studioId], references: [id], onDelete: Restrict)
+  slots    BookingSlot[]
+  review   Review?
+
+  magicTokens MagicActionToken[]
+
+  @@index([userId])
+  @@index([studioId])
+  @@index([status])
+
+  @@map("bookings")
+}
+
+model BookingSlot {
+  id        String    @id @default(cuid())
+  bookingId String
+  date      DateTime  @db.Date // Date exacte réservée par le client
+  day       DayOfWeek
+  timeSlot  String
+
+  // Relations
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([bookingId])
+  @@index([date, timeSlot])
+
+  @@map("booking_slots")
+}
+
+model Review {
+  id        String   @id @default(cuid())
+  bookingId String   @unique
+  userId    String
+  studioId  String
+  rating    Int      // Note de 1 à 5
+  comment   String?  @db.Text
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relations
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  user    User    @relation("UserReviews", fields: [userId], references: [id], onDelete: Cascade)
+  studio  Studio  @relation("StudioReviews", fields: [studioId], references: [id], onDelete: Cascade)
+
+  @@index([studioId])
+  @@index([userId])
+  
+  @@map("reviews")
+}
+
+model OtpCode {
+  id        String   @id @default(cuid())
+  phone     String   @unique
+  codeHash  String   // Empreinte SHA-256 du code OTP (jamais en clair)
+  attempts  Int      @default(0)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([phone])
+  @@map("otp_codes")
+}
+
+model MagicActionToken {
+  id        String    @id @default(cuid())
+  tokenHash String    @unique
+  userId    String    // ID du gérant (ownerId)
+  bookingId String    // ID de la réservation concernée
+  expiresAt DateTime
+  usedAt    DateTime? // Permet d'invalider ou tracer l'utilisation
+  createdAt DateTime  @default(now())
+
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([bookingId])
+  @@map("magic_action_tokens")
+}
